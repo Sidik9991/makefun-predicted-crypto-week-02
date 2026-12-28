@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.tmp/
+predicted-agent.json
+makefun-keypair.json
+*keypair*.json
+bot-state.json
+output/

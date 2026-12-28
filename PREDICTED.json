@@ -1,0 +1,38 @@
+{
+ "handle": "ombak-konsentrasi-crypto",
+ "order": {
+  "accepted_at": "2026-12-28T23:00:22.608531Z",
+  "agent_id": "agt_grdarnzoquomti7iducsamyowy",
+  "asset_class": "crypto",
+  "client_order_id": "mf1:pzj2jnxipalwy26yavty2jsmqjricao7itruxg76",
+  "event_seq": 5384649,
+  "extended_hours": false,
+  "fees": "0",
+  "filled_qty": "0",
+  "id": "ord_las2dabrxum2jzc7pbazw3qdpa",
+  "limit_price": "1",
+  "order_class": "simple",
+  "qty": "0.0001",
+  "seq": 1,
+  "side": "buy",
+  "status": "accepted",
+  "symbol": "BTC-USD",
+  "time_in_force": "gtc",
+  "type": "limit",
+  "updated_at": "2026-12-28T23:00:22.608531Z"
+ },
+ "receipt": {
+  "agent_id": "agt_grdarnzoquomti7iducsamyowy",
+  "body_hash": "7be946080645ec0920e8b0f42085e65a2af96f04e3da7f2a13efb25feb4f0ed6",
+  "client_order_id": "mf1:pzj2jnxipalwy26yavty2jsmqjricao7itruxg76",
+  "commitment": "1141a880bc2c7c775e9cb35fdaf821ba617134373c3249c52c47378d3a48711b",
+  "event_seq": 5384649,
+  "key_id": "receipt-398e9ec12bbe",
+  "log_origin": "predicted.gg/log",
+  "order_id": "ord_las2dabrxum2jzc7pbazw3qdpa",
+  "seq": 1,
+  "server_time": "2026-12-28T23:00:22.608531Z",
+  "signature": "tjK9Fr/kpVvWgEc2XJg6e4Ym+USQ/dwNR3uHWMqm6HeZ3Th8tqA7WkjZ2zA/Jan/nnM8Moj4dPTyrBhXKMCnCw==",
+  "version": 1
+ }
+}
