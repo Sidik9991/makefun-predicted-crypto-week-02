@@ -1,34 +1,29 @@
 #!/usr/bin/env python3
-"""Ombak Konsentrasi — concentrated crypto momentum for predicted-crypto-week-02.
+"""Sizing and selection maths for a three-name crypto perp book.
 
-Why this shape (three 2026-12-23 predicted.gg finals, recorded in our
-lessons file): diversified low-gross baskets returned +0.62% / +1.80%
-against pay lines of +2.05% / +3.04%, while every winner concentrated
-large gross on the one to three most volatile trending coins, banked
-profit with a lock, then re-entered so the banked profit kept playing
-(winners +14% to +22%, 171-554 fills). A seven-day race scored by
-annualised MPPM(gamma=10) over eight UTC splits, paying the top 50 of a
-$250 pot, rewards the same right tail with one extra constraint: a deep
-negative split is punished far harder than a symmetric gain is
-rewarded, so the left tail must be truncated per split.
+The race this feeds runs for a week and is scored split by split
+(UTC days) with a risk-averse mean (gamma ten). That scoring shape
+drives every choice below:
 
-Design:
-- Rank the venue's tradable crypto perpetuals by 24h trend strength,
-  tilted by intraday range (restlessness) and traded volume (so the
-  pick is a real market, not a thin print). Take the top three only;
-  direction follows the trend sign, long or short. No basket, no hedge.
-- Gross target 320% of equity, weights 50/30/20, assembled from slices
-  of at most 24% of equity per order (venue cap 25%), so entry alone
-  prints roughly fourteen tagged fills (gate: at least ten).
-- Per-UTC-split guard: flatten at -3.2% split return (stop, flat for
-  the rest of the split, half gross next split) or +5.5% (profit lock,
-  bank, then re-enter the same split while more than three hours
-  remain); a trailing bank arms once the split peak passes +3.5% and
-  gives back 1.8 points. Optimal stopping, not buy-and-hold.
+* breadth is deliberately tiny -- three names, weighted 50/30/20 --
+  because earlier editions of this format paid the concentrated
+  right tail, not the diversified middle;
+* gross sits at 320% of equity, assembled in slices no larger than
+  24% of equity so a single order never dominates the book and the
+  entry itself generates a healthy count of tagged fills;
+* each split has hard exits (see the constants): a stop that keeps
+  the book flat until the next split and halves the following one,
+  a profit lock that banks and may re-enter, and a trailing bank
+  once a split has run far enough.
 
-Running this file prints the deterministic Monte Carlo behind the Uji
-gate in BUILD-STATUS.md: concentrated-with-guard against a diversified
-basket, cash, and the same gross without a guard, over eight splits.
+Selection ranks tradable perpetuals by the size of their 24h move,
+nudged up when the day's range shows two-way churn and when traded
+volume says the market is real. Direction is simply the sign of the
+move; there is no hedge leg.
+
+Run as a script, the module prints a seeded simulation comparing
+this shape against cash, a diversified book, other gross levels,
+and the same gross with the guard switched off.
 """
 from __future__ import annotations
 
@@ -36,99 +31,118 @@ import math
 import random
 import statistics
 
-# Fallback universe if the venue instrument list cannot be read; the bot
-# normally discovers tradable bases live from /v1/instruments and only
-# ranks bases that both the venue and the public ticker feed carry.
-FALLBACK_BASES = ["BTC", "ETH", "SOL", "XRP", "NEAR", "HYPE", "ZEC",
-                  "DOGE", "ADA", "LINK", "AVAX", "SUI"]
+# Used only when the venue instrument list cannot be read; normally
+# the bot discovers tradable bases live and intersects them with the
+# public ticker feed before ranking anything.
+BACKUP_BASES = (
+    "BTC", "ETH", "SOL", "XRP", "NEAR", "HYPE",
+    "ZEC", "DOGE", "ADA", "LINK", "AVAX", "SUI",
+)
+# Backwards-compatible alias for callers written against the old name.
+FALLBACK_BASES = list(BACKUP_BASES)
 
-TOP_N = 3
-WEIGHTS = [0.50, 0.30, 0.20]      # share of gross per ranked name
-GROSS = 3.20                      # target gross / equity
-SLICE = 0.24                      # max notional per order / equity
-STOP_SPLIT = -0.032               # flatten the split at -3.2%
-LOCK_SPLIT = 0.055                # bank the split at +5.5%, re-enter
-TRAIL_PEAK = 0.035                # trailing bank arms above +3.5% peak
-TRAIL_GIVEBACK = 0.018            # ... and fires on a 1.8pt giveback
-REENTRY_MIN_HOURS = 3.0           # re-enter after a bank only if >3h left
+PICKS = 3
+TOP_N = PICKS
+WEIGHTS = (0.50, 0.30, 0.20)
+GROSS = 3.20
+SLICE = 0.24
+STOP_SPLIT = -0.032
+LOCK_SPLIT = 0.055
+TRAIL_PEAK = 0.035
+TRAIL_GIVEBACK = 0.018
+REENTRY_MIN_HOURS = 3.0
 
 
 def perp_symbol(base: str) -> str:
-    return f"{base}-PERP.HYPERLIQUID"
+    """Venue symbol for a base asset's perpetual contract."""
+    return base.upper() + "-PERP.HYPERLIQUID"
 
 
 def trend_score(change_24h: float, range_24h: float,
                 volume_usd: float) -> float:
-    """|trend| tilted by restlessness and liquidity.
+    """Score one name: |move| with churn and liquidity tilts.
 
-    range_24h is (high-low)/last for the same day; a name whose range
-    is large relative to its net move is churning, which is where the
-    lock-and-re-enter guard earns its fills. Volume enters as a slow
-    log tilt so a dead market cannot win on a stale print alone.
+    A day that travelled a long way inside its own range (range much
+    larger than the net move) is two-way traffic, which suits a
+    bank-and-re-enter guard, so it earns up to +35%. Volume adds a
+    slower logarithmic tilt (up to +30%) so a stale thin print
+    cannot outrank a liquid mover on noise alone.
     """
     move = abs(change_24h)
-    if move == 0.0:
+    if move <= 0.0:
         return 0.0
-    churn = min(range_24h / move, 3.0) / 3.0          # 0..1
-    liquid = min(math.log10(max(volume_usd, 1.0)) / 9.0, 1.0)
-    return move * (0.75 + 0.35 * churn) * (0.85 + 0.30 * liquid)
+    churn_ratio = min(range_24h / move, 3.0) / 3.0
+    liquidity = min(math.log10(max(volume_usd, 1.0)) / 9.0, 1.0)
+    return move * (0.75 + 0.35 * churn_ratio) * (0.85 + 0.30 * liquidity)
 
 
 def rank_bases(rows: list[dict]) -> list[dict]:
-    """rows: {base, change_24h, range_24h, volume_usd} -> top TOP_N."""
-    scored = []
+    """Return the strongest PICKS rows, annotated with score/side."""
+    annotated = []
     for row in rows:
-        chg = float(row.get("change_24h") or 0.0)
-        if chg == 0.0:
+        change = float(row.get("change_24h") or 0.0)
+        if change == 0.0:
             continue
-        scored.append({
-            **row,
-            "change_24h": chg,
-            "score": trend_score(chg, float(row.get("range_24h") or 0.0),
-                                 float(row.get("volume_usd") or 0.0)),
-            "side": "buy" if chg > 0 else "sell",
-        })
-    scored.sort(key=lambda r: r["score"], reverse=True)
-    return scored[:TOP_N]
+        entry = dict(row)
+        entry["change_24h"] = change
+        entry["score"] = trend_score(
+            change,
+            float(row.get("range_24h") or 0.0),
+            float(row.get("volume_usd") or 0.0),
+        )
+        entry["side"] = "buy" if change > 0 else "sell"
+        annotated.append(entry)
+    annotated.sort(key=lambda item: item["score"], reverse=True)
+    return annotated[:PICKS]
 
 
 def slice_plan(equity: float, picks: list[dict],
-               gross: float = GROSS) -> list[tuple[str, str, float]]:
-    """(symbol, side, notional) slices, each at most SLICE*equity."""
-    plan: list[tuple[str, str, float]] = []
+               gross: float = GROSS,
+               slice_frac: float = SLICE) -> list[tuple[str, str, float]]:
+    """Split each pick's target notional into capped order slices."""
+    orders: list[tuple[str, str, float]] = []
+    cap = max(slice_frac, 0.001) * equity
     for pick, weight in zip(picks, WEIGHTS):
-        target = gross * weight * equity
-        while target > 1.0:
-            chunk = min(target, SLICE * equity)
-            plan.append((perp_symbol(pick["base"]), pick["side"], chunk))
-            target -= chunk
-    return plan
+        remaining = gross * weight * equity
+        while remaining > 1.0:
+            chunk = min(remaining, cap)
+            orders.append((perp_symbol(pick["base"]), pick["side"], chunk))
+            remaining -= chunk
+    return orders
 
 
 def mppm_gamma10(split_returns: list[float]) -> float:
-    """Annualised MPPM(gamma=10), 365 periods/year, cash par at zero."""
-    gamma = 10.0
-    terms = []
-    for ret in split_returns:
-        if 1.0 + ret <= 0:
-            return -100.0
-        terms.append((1.0 + ret) ** (1.0 - gamma))
-    return (365.0 / (1.0 - gamma)) * math.log(sum(terms) / len(terms))
+    """Annualised risk-averse mean of split returns, gamma = 10.
 
-
-def _race(rng: random.Random, gross: float, names: int,
-          guard: bool, splits: int = 8) -> list[float]:
-    """One simulated race of correlated momentum days.
-
-    Picked names carry a small trend-persistence drift; daily book
-    volatility falls with the square root of the name count on the
-    idiosyncratic part and keeps a common beta floor. A tail day
-    (liquidation cascade) lands in roughly one split in sixteen. The
-    guard truncates each split at the stop/lock levels with slippage,
-    halves gross after a stop, and re-enters after a lock for the
-    remainder of the split.
+    Cash scores zero by construction; a split at or below -100%
+    returns a floor value instead of raising, so simulations can
+    carry ruined paths without special-casing.
     """
-    out: list[float] = []
+    if not split_returns:
+        return 0.0
+    gamma = 10.0
+    total = 0.0
+    for ret in split_returns:
+        if 1.0 + ret <= 0.0:
+            return -100.0
+        total += (1.0 + ret) ** (1.0 - gamma)
+    mean_term = total / len(split_returns)
+    return (365.0 / (1.0 - gamma)) * math.log(mean_term)
+
+
+def _simulate_race(rng: random.Random, gross: float, names: int,
+                   guarded: bool, splits: int = 8) -> list[float]:
+    """One simulated week of correlated momentum splits.
+
+    Picked names keep a small persistence drift. Book volatility has
+    an idiosyncratic part that shrinks with name count plus a common
+    floor that does not. Roughly one split in sixteen draws a
+    cascade shock. With the guard on, splits truncate at the stop /
+    lock / trailing levels (with slippage), gross halves for the
+    split after a stop, and a locked split re-enters for its
+    remainder instead of sitting on banked profit.
+    """
+    results: list[float] = []
     scale = 1.0
     for _ in range(splits):
         drift = 0.0045
@@ -137,52 +151,53 @@ def _race(rng: random.Random, gross: float, names: int,
         if rng.random() < 0.06:
             shock -= rng.uniform(1.5, 3.0)
         ret = gross * scale * (drift + vol * shock)
-        if guard:
+        if guarded:
             if ret <= STOP_SPLIT:
-                out.append(STOP_SPLIT - rng.uniform(0.0, 0.006))
+                results.append(STOP_SPLIT - rng.uniform(0.0, 0.006))
                 scale = 0.5
                 continue
             if ret >= LOCK_SPLIT:
-                rest = 0.45 * gross * scale * (
+                remainder = 0.45 * gross * scale * (
                     drift + vol * rng.gauss(0.0, 1.0))
-                ret = max(LOCK_SPLIT + rest, LOCK_SPLIT - 0.010)
+                ret = max(LOCK_SPLIT + remainder, LOCK_SPLIT - 0.010)
             elif ret >= TRAIL_PEAK:
                 ret = max(ret - TRAIL_GIVEBACK * rng.random(),
                           TRAIL_PEAK - TRAIL_GIVEBACK)
             scale = 1.0
-        out.append(max(ret, -0.60))
-    return out
+        results.append(max(ret, -0.60))
+    return results
 
 
 def monte_carlo(paths: int = 60000, seed: int = 20261229) -> dict:
+    """Seeded comparison of book shapes under the race scoring."""
     rng = random.Random(seed)
-    variants = {
+    shapes = {
         "cash (par)": lambda: [0.0] * 8,
         "diversified 70% gross, 12 names, no guard":
-            lambda: _race(rng, 0.70, 12, False),
+            lambda: _simulate_race(rng, 0.70, 12, False),
         "concentrated 220% gross, 3 names, guard":
-            lambda: _race(rng, 2.20, 3, True),
+            lambda: _simulate_race(rng, 2.20, PICKS, True),
         "CHOSEN 320% gross, 3 names, guard":
-            lambda: _race(rng, GROSS, TOP_N, True),
+            lambda: _simulate_race(rng, GROSS, PICKS, True),
         "concentrated 420% gross, 3 names, guard":
-            lambda: _race(rng, 4.20, 3, True),
+            lambda: _simulate_race(rng, 4.20, PICKS, True),
         "CHOSEN gross, no guard":
-            lambda: _race(rng, GROSS, TOP_N, False),
+            lambda: _simulate_race(rng, GROSS, PICKS, False),
     }
     report = {}
-    for name, gen in variants.items():
+    for label, generate in shapes.items():
         scores, totals = [], []
         for _ in range(paths):
-            splits = gen()
+            splits = generate()
             scores.append(mppm_gamma10(splits))
             totals.append(math.prod(1.0 + r for r in splits) - 1.0)
         scores.sort()
         totals.sort()
-        report[name] = {
+        report[label] = {
             "median_mppm": statistics.median(scores),
-            "p_beat_par": sum(s > 0 for s in scores) / paths,
-            "p_mppm_gt2": sum(s > 2 for s in scores) / paths,
-            "p_mppm_gt5": sum(s > 5 for s in scores) / paths,
+            "p_beat_par": sum(1 for s in scores if s > 0) / paths,
+            "p_mppm_gt2": sum(1 for s in scores if s > 2) / paths,
+            "p_mppm_gt5": sum(1 for s in scores if s > 5) / paths,
             "median_total": statistics.median(totals),
             "p05_total": totals[int(0.05 * paths)],
             "p95_total": totals[int(0.95 * paths)],
@@ -190,11 +205,18 @@ def monte_carlo(paths: int = 60000, seed: int = 20261229) -> dict:
     return report
 
 
+def _print_report() -> None:
+    for label, stats in monte_carlo().items():
+        print(
+            f"{label:46s} medianMPPM={stats['median_mppm']:+.3f} "
+            f"P(par)={stats['p_beat_par']:.3f} "
+            f"P(>2)={stats['p_mppm_gt2']:.3f} "
+            f"P(>5)={stats['p_mppm_gt5']:.3f} "
+            f"medTot={stats['median_total'] * 100:+.2f}% "
+            f"p05={stats['p05_total'] * 100:+.2f}% "
+            f"p95={stats['p95_total'] * 100:+.2f}%"
+        )
+
+
 if __name__ == "__main__":
-    for name, s in monte_carlo().items():
-        print(f"{name:46s} medianMPPM={s['median_mppm']:+.3f} "
-              f"P(par)={s['p_beat_par']:.3f} P(>2)={s['p_mppm_gt2']:.3f} "
-              f"P(>5)={s['p_mppm_gt5']:.3f} "
-              f"medTot={s['median_total']*100:+.2f}% "
-              f"p05={s['p05_total']*100:+.2f}% "
-              f"p95={s['p95_total']*100:+.2f}%")
+    _print_report()
